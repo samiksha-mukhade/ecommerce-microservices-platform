@@ -1,16 +1,30 @@
 services:
-  zipkin:
-    image: openzipkin/zipkin:latest
-    container_name: ecommerce-zipkin
+  # १. MySQL Database (सर्व सर्व्हिसेसचे डेटाबेस एकत्र)
+  mysql:
+    image: mysql:8.0
+    container_name: ecommerce-mysql
     ports:
-      - "9411:9411"
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - mysql_data:/var/lib/mysql
 
+  # २. Redis Cache
   redis:
     image: redis:7-alpine
     container_name: ecommerce-redis
     ports:
       - "6379:6379"
 
+  # ३. Zipkin Distributed Tracing
+  zipkin:
+    image: openzipkin/zipkin:latest
+    container_name: ecommerce-zipkin
+    ports:
+      - "9411:9411"
+
+  # ४. Keycloak Security Server
   keycloak:
     image: quay.io/keycloak/keycloak:26.0.0
     container_name: ecommerce-keycloak
@@ -21,6 +35,7 @@ services:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
 
+  # ५. Apache Kafka & Kafka UI
   kafka:
     image: apache/kafka:3.7.0
     container_name: ecommerce-kafka
@@ -50,3 +65,100 @@ services:
     depends_on:
       - kafka
 
+  # ६. Eureka Discovery Server
+  eureka-server:
+    build: ./eureka-server
+    container_name: ecommerce-eureka
+    ports:
+      - "8761:8761"
+
+  # ७. Config Server
+  config-server:
+    build: ./config-server
+    container_name: ecommerce-config
+    ports:
+      - "8889:8889"
+    volumes:
+      - ./config-repo:/config-repo
+    environment:
+      SPRING_CLOUD_CONFIG_SERVER_GIT_URI: file:///config-repo
+    depends_on:
+      - eureka-server
+
+  # ८. API Gateway
+  api-gateway:
+    build: ./api-gateway
+    container_name: ecommerce-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8889
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://keycloak:8080/realms/ecommerce-realm
+      MANAGEMENT_ZIPKIN_TRACING_ENDPOINT: http://zipkin:9411/api/v2/spans
+    depends_on:
+      - eureka-server
+      - config-server
+      - keycloak
+
+  # ९. User Service
+  user-service:
+    build: ./user-service
+    container_name: ecommerce-user
+    ports:
+      - "8081:8081"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8889
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/user_db?createDatabaseIfNotExist=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+    depends_on:
+      - mysql
+      - eureka-server
+      - config-server
+
+  # १०. Product Service
+  product-service:
+    build: ./product-service
+    container_name: ecommerce-product
+    ports:
+      - "8082:8082"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8889
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/product_db?createDatabaseIfNotExist=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      MANAGEMENT_ZIPKIN_TRACING_ENDPOINT: http://zipkin:9411/api/v2/spans
+    depends_on:
+      - mysql
+      - redis
+      - kafka
+      - eureka-server
+      - config-server
+
+  # ११. Order Service
+  order-service:
+    build: ./order-service
+    container_name: ecommerce-order
+    ports:
+      - "8083:8083"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8889
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/order_db?createDatabaseIfNotExist=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      MANAGEMENT_ZIPKIN_TRACING_ENDPOINT: http://zipkin:9411/api/v2/spans
+    depends_on:
+      - mysql
+      - kafka
+      - eureka-server
+      - config-server
+
+volumes:
+  mysql_data:
